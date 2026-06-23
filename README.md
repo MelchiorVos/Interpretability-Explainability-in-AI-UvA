@@ -1,12 +1,24 @@
-# Accent Robustness of Wav2Vec2's Layerwise Speech Hierarchy — Phases 1–3
+# Accent Robustness of Wav2Vec2's Layerwise Speech Hierarchy — Phases 1–7
 
 Self-directed mini-project for *Interpretability & Explainability in AI* (MSc AI, UvA),
-extending Workshop 3. The project has three phases:
+extending Workshop 3. The project has seven phases:
 
 - **Phase 1 — correlational:** *where* in the layer stack does a foreign accent hurt the model?
 - **Phase 2 — causal:** do those layers/components actually *cause* the errors, or just correlate?
 - **Phase 3 — rigor, a fix, and insight:** an accent-specific control + significance for Phase 2; a
   (failed, honestly-reported) training-free steering fix; which sounds break; and a geometry lens.
+- **Phase 4 — cross-accent (correlational):** do the Phase 1–3 findings *generalize* across 6 L1
+  accents? Tested on L2-ARCTIC (6 L1s) vs CMU ARCTIC (native baseline). See also `README_phase4.md`.
+- **Phase 5 — cross-accent (causal):** is the causal carrier the *same* across accents? Phase 2's
+  patching method, generalized to all 6 L1s. See also `README_phase5.md`.
+- **Phase 6 — surgical vowel patch:** does replacing the vowel's *acoustic* representation repair the
+  *orthographic* output? A phoneme-class-specific, two-site patch. See also `README_phase6.md`.
+- **Phase 7 — full battery parity:** every Spanish/English analysis (H1 CER, H3 envelope, H4a probe, H2
+  by-category, H7 CKA, H4d ablation, H5 steering) reproduced for all 6 accents. See also `README_phase7.md`.
+
+Phases 1–3 use a single Spanish-accent minimal pair (Speech Accent Archive); Phases 4–5 scale to 6 L1
+accents on L2-ARCTIC + CMU ARCTIC. Phase 4/5 code is **strictly additive** — it imports the Phase 1–3
+modules read-only and never edits them.
 
 ## Background & motivation
 
@@ -159,6 +171,123 @@ is the signal; the final layer is high-variance for both groups (the dip), but a
 
 ---
 
+# Phase 4 — cross-accent generalization (correlational)
+
+Phases 1–3 used a **single** accent (Spanish, one paragraph). Phase 4 asks whether the findings
+generalize across L1s, on a different corpus with a proper native baseline: **L2-ARCTIC** (24 speakers,
+6 L1 accents × 4 — Arabic, Mandarin, Hindi, Korean, Spanish, Vietnamese; forced-aligned `words`+`phones`
+TextGrids + a **gold** phone-error annotation subset) vs **CMU ARCTIC** (native US: bdl/clb/rms/slt, same
+ARCTIC prompts). Data is read straight from the L2-ARCTIC speaker zips (no bulk extraction); native phone
+labels come from CMU `.lab`. All new code (`phase4_data.py`, `phase4_crossaccent.py`) imports Phases 1–3
+read-only. Detailed writeup: `README_phase4.md`.
+
+## Results (Phase 4) — native CMU layer-12 WER = 0.038 (sanity ✓)
+
+| Exp | Method | Result |
+|---|---|---|
+| **G1** WER by layer | CTC-lens WER per layer, native vs each accent | late-layer gap **replicates for all 6**; layer-12 gap orders difficulty **Vietnamese +0.279 > Mandarin +0.210 > Arabic +0.170 > Spanish +0.152 > Korean +0.120 > Hindi +0.117** |
+| **G2** phoneme-probe gap | probes trained on native CMU frames, tested native vs accent | native→accent gap is **U-shaped** (smallest at layers 8–9 where the model normalizes accent, re-widening at 11–12); Hindi/Korean instead narrow |
+| **G3** gold phone errors | per-accent top errored phones / substitutions from the **gold** annotation | errors/utt track G1 (Vietnamese 8.2 high, Korean 3.3 low); **L1-specific signatures** — Arabic `p→b` (no /p/), Mandarin/Vietnamese liquids `l/r`, Spanish `z→s`+`ih→iy` — **cross-validates the SAA H6** with ground-truth labels |
+
+**What Phase 4 adds.** The late-layer accent penalty is **general** across L1s, and the gold phone-error
+signatures show each L1 breaks a partly-shared, partly-idiosyncratic set of sounds: **where** the damage
+lives is universal, **which sounds** trigger it is L1-specific.
+
+**Honest caveats (Phase 4).** n=4 speakers/accent, so the *gap magnitude* is the signal and the
+"first-significant layer" is unreliable (early layers sit at WER≈1.0 for everyone). G1/G2 subsample
+~60/30 utts/speaker (logged); G3 uses the full gold set. Native (CMU studio) vs accented (L2-ARCTIC)
+differ in recording condition, so some of every gap is cross-corpus baseline.
+
+---
+
+# Phase 5 — cross-accent causal patching (the carrier is universal)
+
+Phase 4 showed the gap *replicates* (correlational). Phase 5 closes the loop: apply Phase 2's
+activation-patching to the L2-ARCTIC accents and ask **is the same causal site universal, or
+L1-specific?** **Key simplification: no forced aligner needed** — both corpora already carry phone-level
+timing for the same prompt (CMU `.lab`; L2-ARCTIC forced `phones` tier), so native↔accented frames align
+**by phone** (reusing `phase2_causal.align_spans`), removing the MFA dependency. Native CMU donors →
+accented L2-ARCTIC recipients, 8 shared prompts/accent. Detailed writeup: `README_phase5.md`.
+
+## Results (Phase 5)
+
+| Exp | Method | Result |
+|---|---|---|
+| **C1** self-patch control | patch a native utt's own phone-aligned acts into itself | **|ΔWER| = 0.0000** for every accent — hooks + phone alignment exact |
+| **C2** whole-residual trace | overwrite each layer's residual with the donor's (denoise) | **honest negative** — too blunt here (short utts, partial coverage, error-prone donors); ~0 to negative, sharply negative at L11–12 |
+| **C3** component heatmap | patch ONE component (attn *or* mlp) per layer | **the causal carrier is the feed-forward (MLP), mid-late layers, for ALL 6 accents** |
+
+**Per-accent causal carrier (C3):** Spanish **mlp @ L8** (+0.118, *matches Phase 2 exactly*), Mandarin
+mlp @ L8 (+0.117), Arabic mlp @ L8 (+0.096), Vietnamese mlp @ L8 (+0.144), Hindi mlp @ L7 (+0.117),
+Korean mlp @ L6 (+0.089). Attention is consistently weaker; both components turn negative at L11–12
+(those layers carry the recipient's own content).
+
+**What Phase 5 adds.** The accent-causal carrier is a **late feed-forward block in every L1** — the same
+*mechanism*, not just the same *symptom*. Combined with Phase 4: **where** the model generates accent
+damage is causally **universal**, while **which sounds** trigger it is L1-specific.
+
+**Honest caveats (Phase 5).** Bounded for runtime: 3 donors / 3 recipients / 8 prompts per accent. C2's
+whole-residual patch does not denoise in this short-utterance cross-corpus setting (reported as-is, not
+dressed up); C3's surgical single-component patch is the localizer, exactly as in Phase 2.
+
+---
+
+# Phase 6 — surgical vowel patch (acoustic site vs late carrier)
+
+A targeted test: **patch only the vowel spans** (native donor → non-native recipient) and ask whether
+replacing the vowel's **acoustic** representation repairs the **orthographic** output. Two patch sites ×
+two phone classes, reusing Phase 5's phone-span machinery + Phase 2's hooks; the one new piece is
+class-filtered span pairing (align on the full phone sequence, then keep vowel/consonant pairs). Detailed
+writeup: `README_phase6.md`.
+
+## Results (Phase 6) — self-patch control = 0.0000 every accent
+
+| Site (metric = WER restoration) | Vowels | Consonants |
+|---|---|---|
+| **ACOUSTIC** = whole-residual @ early layers 0–2 | **negative for all 6** (−0.01 to −0.13) | more negative (−0.18 to −0.33) |
+| **CARRIER** = MLP component @ late layers 7–9 | **positive for all 6** (+0.03 to +0.07) | positive (+0.02 to +0.06) |
+
+**What Phase 6 adds.** **Replacing the vowel's acoustic representation does not repair the model's
+orthographic hallucinations** — the acoustic vowel patch is negative for every accent (it slightly
+*hurts*). Repair appears only at the **late-MLP carrier**, and there it is roughly equally vowel- and
+consonant-driven. The vowel is encoded fine acoustically; the hallucination is generated **late**,
+confirming the Phases 1–5 localization with a phoneme-class-specific, two-site patch across all 6 L1s.
+
+**Honest caveats (Phase 6).** Bounded run (3/3/8). Whole-residual patching is blunt (negative even when
+"right"), which is exactly why the carrier test uses the MLP component, not the residual. Overall WER is a
+coarse proxy for specifically vowel-driven orthographic errors.
+
+---
+
+# Phase 7 — full Spanish/English battery, ported to all 6 accents
+
+Phases 4–6 ported only *part* of the original Spanish battery to the 6 accents. Phase 7 reproduces the
+**rest** for parity — one module running nine analyses off a shared per-accent frame extraction, reusing
+Phases 1–6 read-only. Detailed writeup: `README_phase7.md`.
+
+## Results (Phase 7) — native L12 WER 0.056 / CER 0.055
+
+| Analysis | 6-accent result |
+|---|---|
+| **H1** WER+CER | late gap, both metrics; difficulty Vietnamese 0.283 > Mandarin 0.264 > Spanish 0.222 > Arabic 0.202 > Hindi 0.157 > Korean 0.141 (WER) |
+| **H4a** accent probe | native-vs-accent highly decodable (peak 0.93–0.97), rising into the **late layers (L6–L7)** |
+| **H3** envelope control | R² high and ~equal native vs accent (0.82–0.89 vs 0.83) — front-end **accent-blind** |
+| **H2** phoneme by-category | modest, feature-dependent native→accent gaps |
+| **H7** CKA geometry | between < within ceiling every layer, **diverges late** |
+| **H4d** ablation | zero-ablating MLP@L8 doesn't cleanly shrink the gap and **wrecks overall WER (0.36–0.46)** — load-bearing, every accent |
+| **H5** steering | principled direction ≈ random, never beats baseline — null replicates per accent |
+
+**What Phase 7 adds.** The six-accent study now has **full parity** with the original Spanish/English
+battery, and every result generalizes: the accent penalty is late and orthographic, accent is decodable
+late, the acoustic front-end is accent-blind, geometry diverges late, and the late-MLP carrier is
+load-bearing and not steerable — the Spanish story, confirmed for all six L1s.
+
+**Honest caveats (Phase 7).** Bounded run (≤4 native / 3 accent speakers, ~30 utts each). H7 CKA uses
+per-utterance (not per-word) embeddings since CMU native lacks a word tier. The high accent-probe accuracy
+partly reflects cross-corpus differences (CMU studio vs L2-ARCTIC), not accent alone.
+
+---
+
 ## Files
 
 | File | What it does |
@@ -173,7 +302,22 @@ is the signal; the final layer is high-variance for both groups (the dip), but a
 | `phase3_extensions.py` | **Phase 3** pipeline (entry point): H4★ rigor+accent-specific control, H5 steering fix, H6 per-word errors, H7 CKA geometry. Reuses `phase2_causal` hooks + Lab-2 CKA. |
 | `build_phase3_notebook.py` | Generates `phase3_extensions.ipynb` from the Phase 3 pipeline. |
 | `phase3_extensions.ipynb` | **Runnable Phase 3 narrative deliverable** (executed, 0 error cells). |
-| `accent_report.tex` | Written report in the course `ToSubmit` style (Phases 1–3: H1–H7); compile on Overleaf (`\graphicspath` → `assets/`). |
+| `phase4_data.py` | **Phase 4** loaders: L2-ARCTIC read straight from the speaker zips (wav via `BytesIO`, TextGrid via tempfile → `S.load_stella_example`), CMU `.lab` phone parser, gold-annotation parser, speaker→accent map. Imports `stella_lib` read-only. |
+| `phase4_crossaccent.py` | **Phase 4** pipeline (entry point, `python phase4_crossaccent.py all`): G1 WER-by-layer, G2 phoneme-probe gap, G3 gold phone errors across 6 accents. Reuses `stella_lib`/`run_phase1` read-only. |
+| `build_phase4_notebook.py` / `phase4_crossaccent.ipynb` | Generates / **runnable Phase 4 deliverable** (loads saved artifacts, 0 error cells). |
+| `README_phase4.md` | Detailed Phase 4 writeup (data, full per-accent tables). |
+| `phase5_crossaccent_causal.py` | **Phase 5** pipeline (entry point, `python phase5_crossaccent_causal.py all`): phone-aligned cross-accent patching C1/C2/C3. Reuses `phase2_causal` hooks read-only; no MFA. |
+| `build_phase5_notebook.py` / `phase5_crossaccent_causal.ipynb` | Generates / **runnable Phase 5 deliverable** (0 error cells). |
+| `README_phase5.md` | Detailed Phase 5 writeup (per-accent carriers, honest C2 negative). |
+| `phase6_vowel_patch.py` | **Phase 6** pipeline (entry point, `python phase6_vowel_patch.py all`): vowel/consonant-selective patch, acoustic site vs late-MLP carrier. Reuses `phase5`/`phase2` read-only. |
+| `build_phase6_notebook.py` / `phase6_vowel_patch.ipynb` | Generates / **runnable Phase 6 deliverable** (0 error cells). |
+| `README_phase6.md` | Detailed Phase 6 writeup (acoustic-vs-carrier, per-accent table). |
+| `phase7_crossaccent_battery.py` | **Phase 7** pipeline (entry point, `python phase7_crossaccent_battery.py all`): 9-experiment battery (H1 CER, H4a, H3, H2-cat, H7, H4d, H5, scatter, combined) for all 6 accents. Reuses Phases 1-6 read-only. |
+| `build_phase7_notebook.py` / `phase7_crossaccent_battery.ipynb` | Generates / **runnable Phase 7 deliverable** (0 error cells). |
+| `README_phase7.md` | Detailed Phase 7 writeup (per-accent battery table). |
+| `replot_phase56.py` | Utility: regenerate Phase 5/6 figures from saved JSON (spacing fixes, no recompute). |
+| `accent_report.tex` | Written report in the course `ToSubmit` style (Phases 1–3: H1–H7); compile on Overleaf (`\graphicspath` → `assets/`). *Covers Phases 1–3 only.* |
+| `data/cmu_arctic/` + `../l2arctic_release_v5.0/` | Phase 4/5 corpora (CMU native + L2-ARCTIC accented zips). Not under version control. |
 | `smoke_test.py` | Quick dev validation of the loader + model + CTC-lens sanity (not needed to reproduce results). |
 | `README.md` | This file. |
 | `.venv/` | Windows venv (Python 3.11, `torch 2.11+cu128`); kernel `accent_robustness` registered for nbconvert. |
@@ -200,6 +344,27 @@ is the signal; the final layer is high-variance for both groups (the dip), but a
 | `H6_word_errors.png` | Phase 3: top accent-sensitive words + per phonetic-feature error rates. |
 | `H7_cka.png` | Phase 3: n-matched CKA, native↔accented (between) vs native↔native (within) per layer. |
 | `phase3_results.json` / `phase3_summary.md` | Phase 3 raw numbers + headline summary. |
+| `phase4_wer_by_layer.png` | Phase 4 G1: CTC-lens WER by layer, native vs all 6 L1 accents. |
+| `phase4_phoneme_gap.png` | Phase 4 G2: phoneme decodability + native→accent gap by layer, per accent. |
+| `phase4_phone_errors.png` | Phase 4 G3: gold phone-error signatures (top errored phones) per accent. |
+| `phase4_results.json` / `phase4_summary.md` | Phase 4 raw numbers + headline summary. |
+| `phase5_residual_trace.png` | Phase 5 C2: whole-residual denoise restoration by layer (honest negative). |
+| `phase5_component_heatmap.png` | Phase 5 C3: per-accent attn/mlp × layer WER-restoration heatmaps. |
+| `phase5_carrier_summary.png` | **Phase 5 headline:** accent × layer MLP restoration — the universal late-MLP carrier. |
+| `phase5_results.json` / `phase5_summary.md` | Phase 5 raw numbers + headline summary. |
+| `phase6_vowel_residual_trace.png` | Phase 6: whole-residual (acoustic-site) restoration by layer, vowels vs consonants. |
+| `phase6_mlp_carrier_trace.png` | Phase 6: MLP-component (carrier-site) restoration by layer, vowels vs consonants. |
+| `phase6_acoustic_vs_late.png` | **Phase 6 headline:** vowel patch at acoustic site (no repair) vs late-MLP carrier (repair). |
+| `phase6_results.json` / `phase6_summary.md` | Phase 6 raw numbers + headline summary. |
+| `phase7_wer_cer.png` | Phase 7 H1: WER & CER by layer, native vs 6 accents. |
+| `phase7_accent_probe.png` | Phase 7 H4a: native-vs-accent decodability by layer, per accent. |
+| `phase7_envelope_r2.png` | Phase 7 H3: amplitude-envelope R² (acoustic control), native vs 6 accents. |
+| `phase7_phoneme_by_category.png` | Phase 7 H2: per phoneme-category native→accent gap, per accent. |
+| `phase7_cka.png` | Phase 7 H7: native↔accent CKA vs within-native ceiling, per accent. |
+| `phase7_ablation.png` | Phase 7 H4d: ablate MLP carrier — gap vs transcription damage, per accent. |
+| `phase7_steering.png` | Phase 7 H5: steering null at the carrier layer, per accent. |
+| `phase7_per_speaker.png` / `phase7_combined.png` | Phase 7: per-speaker WER spread; combined ortho/accent/acoustic panel. |
+| `phase7_results.json` | Phase 7 raw per-accent arrays. |
 
 ## Run
 
@@ -223,28 +388,78 @@ is the signal; the final layer is high-variance for both groups (the dip), but a
 ./.venv/Scripts/python.exe build_phase3_notebook.py
 ./.venv/Scripts/python.exe -m jupyter nbconvert --to notebook --execute --inplace \
     --ExecutePreprocessor.kernel_name=accent_robustness phase3_extensions.ipynb
+
+# --- Phase 4: cross-accent generalization (needs data/cmu_arctic/ + ../l2arctic_release_v5.0/) ---
+./.venv/Scripts/python.exe phase4_crossaccent.py all          # all 6 accents, ~25 min (or: Spanish,Mandarin)
+./.venv/Scripts/python.exe build_phase4_notebook.py
+./.venv/Scripts/python.exe -m jupyter nbconvert --to notebook --execute --inplace \
+    --ExecutePreprocessor.kernel_name=accent_robustness phase4_crossaccent.ipynb
+
+# --- Phase 5: cross-accent causal patching ---
+./.venv/Scripts/python.exe phase5_crossaccent_causal.py all   # all 6 accents, ~25 min (or: Spanish for the pilot)
+./.venv/Scripts/python.exe build_phase5_notebook.py
+./.venv/Scripts/python.exe -m jupyter nbconvert --to notebook --execute --inplace \
+    --ExecutePreprocessor.kernel_name=accent_robustness phase5_crossaccent_causal.ipynb
+
+# --- Phase 6: surgical vowel patch (acoustic site vs late carrier) ---
+./.venv/Scripts/python.exe phase6_vowel_patch.py all          # all 6 accents, ~30 min (or: Spanish for the pilot)
+./.venv/Scripts/python.exe build_phase6_notebook.py
+./.venv/Scripts/python.exe -m jupyter nbconvert --to notebook --execute --inplace \
+    --ExecutePreprocessor.kernel_name=accent_robustness phase6_vowel_patch.ipynb
+
+# --- Phase 7: full Spanish battery ported to all 6 accents (use -u for live progress) ---
+./.venv/Scripts/python.exe -u phase7_crossaccent_battery.py all   # all 6 accents, ~35 min (or: Spanish pilot)
+./.venv/Scripts/python.exe build_phase7_notebook.py
+./.venv/Scripts/python.exe -m jupyter nbconvert --to notebook --execute --inplace \
+    --ExecutePreprocessor.kernel_name=accent_robustness phase7_crossaccent_battery.ipynb
 ```
 
 ---
 
-## Possible extension — cross-accent generalization (Phase 4, not yet built)
+## Synthesis — the full arc (Phases 1–5)
 
-Everything above uses a **single** accent (Spanish, n=20, one paragraph). The natural next question is
-**generalization**: do the findings — late-layer WER localization, the late feed-forward carrier, the
-cluster / voiced-final error pattern — hold for *other* L1 accents, or does each first language break
-the hierarchy differently? Two public corpora make this a clean next step, both compatible with the
-existing loader:
+One consistent story emerges across all five phases:
 
-- **[L2-ARCTIC](https://psi.engr.tamu.edu/l2-arctic-corpus/)** — 24 non-native speakers across **6 L1
-  accents** (Arabic, Mandarin, Hindi, Korean, Spanish, Vietnamese; 4 each). Ships forced-aligned Praat
-  `words`+`phones` TextGrids that `stella_lib`'s loader reads **as-is**, plus **manual phone-error
-  annotations** (substitution / deletion / addition) that would upgrade H6 from a word-level proxy to
-  ground truth. CC BY-NC, free registration.
-- **[CMU ARCTIC](http://festvox.org/cmu_arctic/)** — native US-English speakers reading the **same
-  prompts**, giving a parallel native baseline (free).
+1. **Where (Spanish, correlational):** the accent penalty is **not** a failure to perceive accented
+   sounds — phonetic content survives the middle of the network. The damage is **late**, in the mapping
+   from abstract representations to text (Phase 1).
+2. **Cause (Spanish, causal):** that locus is genuinely causal — a **late feed-forward (MLP) block**
+   carries the effect (Phase 2) — but it is **distributed and content-bound**, not an ablatable unit
+   (H4d) and not a single steerable direction (H5); only whole-residual replacement repairs it (Phase 3).
+3. **Generalization (6 accents, correlational):** the late-layer WER gap and gold phone-error signatures
+   **replicate across all 6 L1s** — *where* the damage lives is general; *which sounds* trigger it is
+   L1-specific (Phase 4).
+4. **Causal generalization (6 accents):** the causal carrier is a **late MLP block (L6–8) in every L1** —
+   the same *mechanism*, not just the same *symptom* (Phase 5).
+5. **Surgical confirmation (6 accents):** patching the vowel's **acoustic** representation does **not**
+   repair the text; the repairable signal is the **late MLP carrier** — the damage is not acoustic
+   (Phase 6).
+6. **Full battery parity (6 accents):** every original Spanish analysis — accent decodability, the acoustic
+   envelope control, phoneme-category gaps, CKA geometry, carrier ablation, the steering null — replicates
+   across all six L1s (Phase 7).
 
-A "Phase 4" would re-run **WER-by-layer** and the **phoneme-probe gap** for all six accents vs native,
-and add **per-accent phone-error signatures** from the gold annotations — with Spanish appearing in
-*both* corpora as a built-in cross-dataset check. Cross-accent *causal* patching is a further stretch
-(it needs native word alignment, i.e. running Montreal Forced Aligner on CMU ARCTIC). The data must be
-downloaded into `accent_robustness/data/` first; the rest reuses the existing pipeline.
+**Bottom line:** a foreign accent does not corrupt Wav2Vec2's acoustic or phonemic encoding; it derails
+the **late feed-forward computation that commits abstract representations to spelling** — and that
+failure site is **universal across L1 accents**, even though each L1's error fingerprint differs.
+
+### Headline figures (for a talk)
+
+The arc in ~8 figures — one per beat:
+
+1. `assets/H1_ctc_lens_wer_cer.png` — the accent gap is late (Phase 1, the setup).
+2. `assets/combined_panel.png` — acoustic / phonemic / orthographic at a glance (Phase 1).
+3. `assets/H4c_component_patch_heatmap.png` — the causal carrier = MLP @ L8 (Phase 2, the punchline).
+4. `assets/H5_steering.png` — the honest null: accent isn't a steerable direction (Phase 3).
+5. `assets/phase4_wer_by_layer.png` — the gap replicates across all 6 accents (Phase 4).
+6. `assets/phase4_phone_errors.png` — L1-specific gold error signatures (Phase 4).
+7. `assets/phase5_carrier_summary.png` — **the universal late-MLP carrier across accents (Phase 5, the finale).**
+8. `assets/phase6_acoustic_vs_late.png` — the acoustic vowel patch doesn't repair; only the late carrier does (Phase 6, the confirmation).
+
+### Remaining honest stretches (not done)
+
+- Phase 4/5 subsample utterances per speaker (logged caps) and use 3–4 speakers/accent — bounded for
+  runtime, not exhaustive.
+- The L2-ARCTIC **`suitcase_corpus`** (spontaneous speech) is unused; everything stays on read prompts so
+  native/accented share identical text.
+- Scaling to the full **Speech Accent Archive** (200+ L1s) would need forced alignment (MFA) for a word
+  tier — documented, not pursued.
